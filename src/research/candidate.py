@@ -1,0 +1,65 @@
+"""Кандидат с ЗАМОРОЖЕННЫМИ параметрами: один и тот же код для этапа A и этапа B.
+
+configs/candidate_A2C.json хранит всё: стратегии, параметры, пороги фильтров (посчитаны по 2022–2023),
+выходы, риск. На этапе B ничего не меняется — только данные.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[2]
+for p in ("src/engine", "src/strategies", "src/team", "src/research"):
+    sys.path.insert(0, str(ROOT / p))
+import backtest as bt  # noqa: E402
+import library as L  # noqa: E402
+import combos as C  # noqa: E402
+from micro import MicroFeatures  # noqa: E402
+from team import Team, TeamParams  # noqa: E402
+
+PF = lambda x: float(x[x > 0].sum() / -x[x <= 0].sum()) if (x <= 0).any() else 99.0
+
+
+def load_spec(path: Path) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def run_candidate(spec: dict, m1: pd.DataFrame, micro_df: pd.DataFrame, use_team: bool = True) -> dict:
+    L.MAX_SL = spec["max_sl"]
+    A = bt.M1Arrays(m1)
+    ctx = L.Context(m1)
+    mf = MicroFeatures(m1, micro_df)
+    team = Team(ctx, TeamParams(**spec["team"])) if use_team else None
+    out = {}
+    for key, mem in spec["members"].items():
+        s = L.STRATEGIES[mem["strategy"]](ctx, **mem["params"])
+        f = mf.build(pd.DatetimeIndex(pd.to_datetime(s.time, utc=True)), s.side.to_numpy())
+        mask = np.ones(len(s), bool)
+        for rule, thr in mem["filter"].items():
+            feat, op = rule.rsplit("_", 1)
+            mask &= (f[feat] <= thr).to_numpy() if op == "le" else (f[feat] >= thr).to_numpy()
+        cfg = bt.Config(**spec["engine"], **mem["engine"])
+        res = bt.run(A, s[mask].reset_index(drop=True), cfg, gatekeeper=team)
+        out[key] = res
+    trades = pd.concat([r["trades"] for r in out.values()], ignore_index=True)
+    m = C.portfolio_metrics(trades, A.trading_days, spec["engine"]["initial_equity"])
+    y = trades.entry_time.dt.year
+    m["pf_by_year"] = {int(k): PF(trades.pnl[y == k]) for k in sorted(y.unique())}
+    decisions = pd.concat([r["decisions"].assign(member=k) for k, r in out.items() if len(r["decisions"])],
+                          ignore_index=True) if use_team else pd.DataFrame()
+    return {"metrics": m, "trades": trades, "decisions": decisions, "members": out}
+
+
+def gates(m: dict, g: bt.Gates = bt.Gates()) -> dict:
+    ok = {
+        "win_rate ≥ 59%": m["win_rate"] >= g.min_win_rate,
+        "просадка ≤ 8%": m["max_dd"] <= g.max_dd,
+        "PF ≥ 2 в каждом году": min(m["pf_by_year"].values()) >= g.min_profit_factor,
+        "сделок ≥ 100": m["trades"] >= g.min_trades,
+    }
+    ok["ПРОЙДЕНО"] = all(ok.values())
+    return ok

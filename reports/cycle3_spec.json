@@ -1,0 +1,76 @@
+{
+  "A_rsi2_h4_10": {
+    "strategy": "rsi2",
+    "params": {
+      "tf": "4h",
+      "lo": 10,
+      "hi": 90,
+      "trend_len": 50,
+      "sl_atr": 3.0,
+      "rr": 10.0,
+      "cooldown": 1,
+      "h0": 0,
+      "h1": 24
+    },
+    "filter": {
+      "imb_15_le": -0.0070921985815602835
+    },
+    "exit": "trail 1R после +1R, до 3 дней",
+    "max_hold_min": 4320
+  },
+  "A2_rsi2_h4_5": {
+    "strategy": "rsi2",
+    "params": {
+      "tf": "4h",
+      "lo": 5,
+      "hi": 90,
+      "trend_len": 50,
+      "sl_atr": 1.5,
+      "rr": 10.0,
+      "cooldown": 1,
+      "h0": 0,
+      "h1": 24
+    },
+    "filter": {
+      "imb_15_le": -0.01021209740769835
+    },
+    "exit": "trail 1R после +1R, до 5 дней",
+    "max_hold_min": 7200
+  },
+  "B_ny_orb": {
+    "strategy": "ny_orb",
+    "params": {
+      "tf": "5min",
+      "or_minutes": 30,
+      "trade_until": "12:30",
+      "buffer": 0.3,
+      "sl_mode": "range",
+      "with_trend": true,
+      "rr": 1.5
+    },
+    "filter": {
+      "div_60_le": 0,
+      "volpct_h1_gt": 0.5
+    },
+    "entry": "лимит 0.3R, ждать 60 мин",
+    "exit": "50% на 0.7R, остаток 1.5R, безубыток"
+  },
+  "C_ema_h4": {
+    "strategy": "ema_pullback",
+    "params": {
+      "tf": "4h",
+      "ema_n": 20,
+      "sl_atr": 3.0,
+      "rr": 10.0,
+      "cooldown": 2,
+      "h0": 0,
+      "h1": 24,
+      "htf": "4h"
+    },
+    "filter": {
+      "eff_60_le": 0.019910548174299905
+    },
+    "exit": "trail 1R после +1R, до 5 дней",
+    "max_hold_min": 7200
+  }
+}

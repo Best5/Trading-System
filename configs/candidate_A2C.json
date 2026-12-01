@@ -1,0 +1,74 @@
+{
+  "id": "A2C",
+  "name": "RSI(2) H4 «выдохшиеся продавцы» + откат к EMA20 H4",
+  "frozen_at": "2026-12-01",
+  "note": "Параметры и пороги фильтров зафиксированы по этапу A (пороги — медианы 2022–2023). На этапе B ничего не меняется.",
+  "max_sl": 200.0,
+  "engine": {
+    "initial_equity": 50000.0,
+    "risk_pct": 0.5,
+    "kill_switch": true,
+    "daily_loss_limit_pct": 2.0,
+    "dd_halve_risk_pct": 5.0,
+    "dd_stop_pct": 7.5,
+    "force_close": null,
+    "trail_start_r": 1.0,
+    "trail_r": 1.0,
+    "swap_long_usd": -45.5,
+    "swap_short_usd": -12.2
+  },
+  "team": {
+    "news_veto": true,
+    "approve_threshold": -99.0,
+    "size_by_conviction": false
+  },
+  "members": {
+    "A2_rsi2_h4": {
+      "strategy": "rsi2",
+      "params": {
+        "tf": "4h",
+        "lo": 5,
+        "hi": 90,
+        "trend_len": 50,
+        "sl_atr": 1.5,
+        "tp_mode": "rr",
+        "rr": 10.0,
+        "cooldown": 1,
+        "h0": 0,
+        "h1": 24
+      },
+      "filter": {
+        "imb_15_le": -0.01021209740769835
+      },
+      "engine": {
+        "max_hold_min": 7200
+      },
+      "sources": [
+        "https://chartschool.stockcharts.com/table-of-contents/trading-strategies-and-models/trading-strategies/rsi-2",
+        "https://www.mql5.com/en/articles/17636"
+      ]
+    },
+    "C_ema_h4": {
+      "strategy": "ema_pullback",
+      "params": {
+        "tf": "4h",
+        "ema_n": 20,
+        "sl_atr": 3.0,
+        "rr": 10.0,
+        "cooldown": 2,
+        "h0": 0,
+        "h1": 24,
+        "htf": "4h"
+      },
+      "filter": {
+        "eff_60_le": 0.019910548174299905
+      },
+      "engine": {
+        "max_hold_min": 7200
+      },
+      "sources": [
+        "Откат к EMA по тренду, общедоступная методика"
+      ]
+    }
+  }
+}

@@ -41,7 +41,11 @@ class Config:
     commission_per_lot: float = 0.0  # счёт Pro: без комиссии (спред уже в bid/ask)
     entry_start_hour: int = 0        # UTC
     entry_end_hour: int = 20         # UTC, входы до этого часа
-    force_close: str = "20:45"       # UTC
+    force_close: str | None = "20:45"   # UTC; None — перенос через ночь (swing)
+    max_hold_min: int = 7200            # swing: максимум минут в сделке (5 суток)
+    swap_long_usd: float = -45.5        # $ за лот за ночь (консервативно; 0 — счёт без свопов)
+    swap_short_usd: float = -12.2
+    rollover_hour: int = 21             # UTC; ночь среды считается трижды
     max_stale_min: int = 5           # сигнал «протух», если первая доступная минута позже
     daily_loss_limit_pct: float = 2.0   # стоп торговли на день
     dd_halve_risk_pct: float = 5.0      # при такой просадке риск уменьшается вдвое
@@ -68,11 +72,13 @@ EXIT_KEYS = ("be_r", "be_offset", "tp1_r", "tp1_frac", "be_after_tp1", "trail_st
 
 @dataclass
 class Gates:
+    # планки после решения 01.12.2026: PF ≥ 2 (в каждом году), меньше сделок вместо ежедневности
     min_win_rate: float = 0.59
     max_dd: float = 0.08
-    min_profit_factor: float = 1.2
-    min_trades: int = 150
-    min_day_coverage: float = 0.90   # «ежедневно»: сделки в ≥ 90% торговых дней
+    min_profit_factor: float = 2.0
+    min_trades: int = 100
+    require_activity: bool = False   # условие «ежедневно или $100–500/день» снято владельцем
+    min_day_coverage: float = 0.90
     min_avg_daily_usd: float = 100.0
 
 
@@ -94,6 +100,20 @@ def _first_true(mask: np.ndarray) -> int:
         return -1
     i = int(np.argmax(mask))
     return i if mask[i] else -1
+
+
+def _rollovers(t0: pd.Timestamp, t1: pd.Timestamp, hour: int) -> int:
+    """Число переносов через ночь между t0 и t1 (среда считается за три)."""
+    if t1 <= t0:
+        return 0
+    first = t0.normalize() + pd.Timedelta(hours=hour)
+    if first <= t0:
+        first += pd.Timedelta(days=1)
+    if first > t1:
+        return 0
+    days = pd.date_range(first, t1, freq="D")
+    days = days[days.weekday < 5]
+    return int(len(days) + 2 * (days.weekday == 2).sum())
 
 
 def _first_true_from(mask: np.ndarray, start: int) -> int:
@@ -208,7 +228,8 @@ def run(
 ) -> dict:
     a = m1 if isinstance(m1, M1Arrays) else M1Arrays(m1)
     sig = signals.sort_values("time").reset_index(drop=True)
-    fc_h, fc_m = map(int, cfg.force_close.split(":"))
+    if cfg.force_close:
+        fc_h, fc_m = map(int, cfg.force_close.split(":"))
 
     equity = cfg.initial_equity
     peak = equity
@@ -272,8 +293,11 @@ def run(
             continue
 
         # окно сделки: до принудительного закрытия или max_min
-        fc = ts.normalize() + pd.Timedelta(hours=fc_h, minutes=fc_m)
-        end_t = fc.as_unit("ns").value
+        if cfg.force_close:
+            fc = ts.normalize() + pd.Timedelta(hours=fc_h, minutes=fc_m)
+            end_t = fc.as_unit("ns").value
+        else:
+            end_t = a.t[i] + cfg.max_hold_min * NS_MIN
         if "max_min" in row and pd.notna(row.get("max_min")):
             end_t = min(end_t, a.t[i] + int(row["max_min"]) * NS_MIN)
         j_end = min(max(int(np.searchsorted(a.t, end_t, side="left")), i + 1), len(a.t) - 1)
@@ -287,6 +311,11 @@ def run(
         sl_p, tp_p = entry - side * sl_d, entry + side * tp_d
         mae = min(worst_x, 0.0) * CONTRACT_OZ * lots
         pnl = pnl_oz * CONTRACT_OZ * lots - cfg.commission_per_lot * lots
+        swap = 0.0
+        if not cfg.force_close:
+            nights = _rollovers(a.index[fill_i], a.index[min(xi, len(a.t) - 1)], cfg.rollover_hour)
+            swap = nights * lots * (cfg.swap_long_usd if side > 0 else cfg.swap_short_usd)
+            pnl += swap
         eq_before = equity
         equity += pnl
         day_pnl += pnl
@@ -342,7 +371,7 @@ def check_gates(m: dict, g: Gates = Gates()) -> dict:
         "max_dd": m["max_dd"] <= g.max_dd,
         "profit_factor": m["profit_factor"] >= g.min_profit_factor,
         "min_trades": m["trades"] >= g.min_trades,
-        "activity_or_income": (m["day_coverage"] >= g.min_day_coverage)
+        "activity_or_income": (not g.require_activity) or (m["day_coverage"] >= g.min_day_coverage)
         or (m["avg_daily_usd"] >= g.min_avg_daily_usd),
     }
     checks["passed"] = all(checks.values())

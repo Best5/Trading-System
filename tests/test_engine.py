@@ -155,6 +155,20 @@ def test_limit_entry_fill_and_miss():
     assert bt.run(m1, sig("2024-03-04 08:06", 1, 5.0, 5.0), cfg)["trades"].empty
 
 
+def test_rollovers_and_swing_swap():
+    T = lambda s: pd.Timestamp(s, tz="UTC")
+    assert bt._rollovers(T("2024-03-04 10:00"), T("2024-03-04 20:00"), 21) == 0  # внутри дня
+    assert bt._rollovers(T("2024-03-04 10:00"), T("2024-03-05 10:00"), 21) == 1  # пн→вт
+    assert bt._rollovers(T("2024-03-06 10:00"), T("2024-03-07 10:00"), 21) == 3  # среда ×3
+    # swing: позиция переживает 20:45 и платит своп за ночь
+    m1 = make_m1([2000] * 6 + [2000] * 900, start="2024-03-04 19:30")
+    cfg = bt.Config(initial_equity=10_000, risk_pct=1.0, slippage=0.0, force_close=None,
+                    max_hold_min=600, swap_long_usd=-50.0)
+    t = bt.run(m1, sig("2024-03-04 19:36", 1, 5.0, 5.0), cfg)["trades"].iloc[0]
+    assert t.reason == "TIME" and t.exit_time > pd.Timestamp("2024-03-04 21:00", tz="UTC")
+    assert abs(t.pnl - (-SPREAD * 100 * t.lots - 50.0 * t.lots)) < 1e-6
+
+
 if __name__ == "__main__":
     fns = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     for f in fns:

@@ -20,6 +20,7 @@ import indicators as ind  # noqa: E402
 from data import resample  # noqa: E402
 
 LONDON = "Europe/London"
+MAX_SL = 30.0  # предел стопа, $/унцию (для swing поднимается)
 NEW_YORK = "America/New_York"
 
 
@@ -138,7 +139,7 @@ def asian_fakeout(ctx: Context, tf="15min", range_end="07:00", trade_until="12:0
     c["side"] = np.where(short, -1, np.where(long_, 1, 0))
     first = c[c.side != 0].groupby("day").head(1)
     sl = np.where(first.side < 0, first.high - first.close, first.close - first.low) + sl_pad
-    sl = np.clip(sl, 1.0, 30.0)
+    sl = np.clip(sl, 1.0, MAX_SL)
     if tp_mode == "opposite":
         tp = np.where(first.side < 0, first.close - first.lo, first.hi - first.close)
     elif tp_mode == "mid":
@@ -172,7 +173,7 @@ def ny_orb(ctx: Context, tf="5min", or_minutes=15, trade_until="12:00", buffer=0
         sl = np.where(first.side > 0, first.close - first.lo, first.hi - first.close) + buffer
     else:
         sl = np.abs(first.close - (first.hi + first.lo) / 2) + buffer
-    sl = np.clip(sl, 1.0, 30.0)
+    sl = np.clip(sl, 1.0, MAX_SL)
     return _frame(first.index, first.side.to_numpy(), sl, sl * rr, "ny_orb")
 
 
@@ -190,7 +191,7 @@ def prev_day_sweep(ctx: Context, tf="15min", h0=7, h1=17, buffer=0.2, rr=1.0, sl
     c["side"] = np.where(short, -1, np.where(long_, 1, 0))
     first = c[c.side != 0].groupby("day").head(1)
     sl = np.where(first.side < 0, first.high - first.close, first.close - first.low) + sl_pad
-    sl = np.clip(sl, 1.0, 30.0)
+    sl = np.clip(sl, 1.0, MAX_SL)
     return _frame(first.index, first.side.to_numpy(), sl, sl * rr, "prev_day_sweep")
 
 
@@ -218,7 +219,7 @@ def pivot_fade(ctx: Context, tf="15min", h0=7, h1=17, rr=1.0, sl_atr=1.0, tp_mod
     long_ = (c.low <= c.s1) & (c.close > c.s1)
     c["side"] = np.where(short, -1, np.where(long_, 1, 0))
     first = c[c.side != 0].groupby("day").head(1)
-    sl = np.clip(first.atr14.to_numpy() * sl_atr, 1.0, 30.0)
+    sl = np.clip(first.atr14.to_numpy() * sl_atr, 1.0, MAX_SL)
     tp = np.abs(first.close - first.pp).to_numpy() if tp_mode == "pp" else sl * rr
     return _frame(first.index, first.side.to_numpy(), sl, tp, "pivot_fade")
 
@@ -238,7 +239,7 @@ def rsi2(ctx: Context, tf="15min", lo=5, hi=95, trend_len=200, sl_atr=1.5, rr=1.
     side = _cooldown(side, cooldown)
     s = f[side != 0]
     sd = side[side != 0].to_numpy()
-    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, 30.0)
+    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, MAX_SL)
     tp = np.abs(sma5[side != 0] - s.close).to_numpy() if tp_mode == "sma5" else sl * rr
     return _frame(s.index, sd, sl, tp, "rsi2")
 
@@ -255,7 +256,7 @@ def bb_fade(ctx: Context, tf="15min", n=20, k=2.0, adx_max=20, sl_atr=1.5, tp_mo
     side = _cooldown(side, cooldown)
     m = side != 0
     s = f[m]
-    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, 30.0)
+    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, MAX_SL)
     tp = np.abs(mb[m] - s.close).to_numpy() if tp_mode == "mid" else sl * rr
     return _frame(s.index, side[m].to_numpy(), sl, tp, "bb_fade")
 
@@ -273,7 +274,7 @@ def ema_pullback(ctx: Context, tf="15min", ema_n=20, sl_atr=1.5, rr=1.0, h0=7, h
     side = _cooldown(side, cooldown)
     m = side != 0
     s = f[m]
-    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, 30.0)
+    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, MAX_SL)
     return _frame(s.index, side[m].to_numpy(), sl, sl * rr, "ema_pullback")
 
 
@@ -290,7 +291,7 @@ def supertrend_flip(ctx: Context, tf="15min", n=10, mult=3.0, sl_atr=1.5, rr=1.0
     side[~_hours_mask(f.index, h0, h1)] = 0
     m = side != 0
     s = f[m]
-    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, 30.0)
+    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, MAX_SL)
     return _frame(s.index, side[m].to_numpy().astype(int), sl, sl * rr, "supertrend_flip")
 
 
@@ -303,7 +304,7 @@ def donchian_breakout(ctx: Context, tf="1h", n=20, sl_atr=1.5, rr=1.0, h0=7, h1=
     side = _cooldown(side, cooldown)
     m = side != 0
     s = f[m]
-    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, 30.0)
+    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, MAX_SL)
     return _frame(s.index, side[m].to_numpy(), sl, sl * rr, "donchian_breakout")
 
 
@@ -320,7 +321,7 @@ def squeeze_breakout(ctx: Context, tf="15min", n=20, bb_k=2.0, kc_k=1.5, min_squ
     side[~_hours_mask(f.index, h0, h1)] = 0
     m = side != 0
     s = f[m]
-    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, 30.0)
+    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, MAX_SL)
     return _frame(s.index, side[m].to_numpy(), sl, sl * rr, "squeeze_breakout")
 
 
@@ -335,8 +336,39 @@ def macd_trend(ctx: Context, tf="15min", sl_atr=1.5, rr=1.0, trend_len=200, h0=7
     side[~_hours_mask(f.index, h0, h1)] = 0
     m = side != 0
     s = f[m]
-    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, 30.0)
+    sl = np.clip(s.atr14.to_numpy() * sl_atr, 1.0, MAX_SL)
     return _frame(s.index, side[m].to_numpy(), sl, sl * rr, "macd_trend")
+
+
+def nr7_breakout(ctx: Context, n=7, entry_tf="1h", sl_mode="range", rr=1.0, with_trend=True,
+                 trade_until_h=20):
+    """NR7 (Toby Crabel): после самого узкого дня из n — пробой его максимума/минимума
+    на следующий день (по закрытию часового бара), по тренду EMA20/50 на D1."""
+    d = ctx.tf("1D")
+    rng = d.high - d.low
+    nr = rng <= rng.rolling(n).min()
+    trend = np.sign(ind.ema(d.close, 20) - ind.ema(d.close, 50))
+    setup = pd.DataFrame({"hi": d.high, "lo": d.low, "trend": trend, "nr": nr})
+    setup = setup[setup.nr]
+    f = ctx.tf(entry_tf)
+    day = (f.index - pd.Timedelta(minutes=1)).floor("D")
+    # дневной бар с меткой закрытия D (= начало дня D) описывает день D−1
+    c = f.copy()
+    c["key"] = day
+    c = c.join(setup, on="key").dropna(subset=["hi"])
+    c = c[c.index.hour < trade_until_h]
+    up = c.close > c.hi
+    dn = c.close < c.lo
+    c["side"] = np.where(up, 1, np.where(dn, -1, 0))
+    if with_trend:
+        c.loc[c.side != c.trend, "side"] = 0
+    first = c[c.side != 0].groupby("key").head(1)
+    if sl_mode == "range":
+        sl = np.where(first.side > 0, first.close - first.lo, first.hi - first.close)
+    else:
+        sl = np.abs(first.close - (first.hi + first.lo) / 2)
+    sl = np.clip(sl, 2.0, 60.0)
+    return _frame(first.index, first.side.to_numpy(), sl, sl * rr, "nr7_breakout")
 
 
 def _cooldown(side: pd.Series, bars: int) -> pd.Series:
@@ -366,6 +398,7 @@ STRATEGIES = {
     "donchian_breakout": donchian_breakout,
     "squeeze_breakout": squeeze_breakout,
     "macd_trend": macd_trend,
+    "nr7_breakout": nr7_breakout,
 }
 
 SOURCES = {
@@ -393,4 +426,5 @@ SOURCES = {
     "donchian_breakout": ["Turtle trading / Donchian channels, общедоступная методика"],
     "squeeze_breakout": ["TTM Squeeze (John Carter), общедоступная методика"],
     "macd_trend": ["MACD (Gerald Appel) с фильтром EMA200, общедоступная методика"],
+    "nr7_breakout": ["Toby Crabel, Day Trading with Short Term Price Patterns and Opening Range Breakout (1990): NR7"],
 }
