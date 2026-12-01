@@ -118,6 +118,43 @@ def test_breakeven():
     assert t.reason == "SL"
 
 
+def test_partial_then_breakeven():
+    # +6 (tp1 = 1R при стопе 5), затем возврат ниже входа: половина +5, половина ≈ 0
+    path = [2000] * 6 + list(np.linspace(2000, 2006, 8)) + list(np.linspace(2006, 1990, 20))
+    m1 = make_m1(path)
+    cfg = bt.Config(initial_equity=10_000, risk_pct=1.0, slippage=0.0, tp1_r=1.0, tp1_frac=0.5,
+                    be_offset=0.1)
+    t = bt.run(m1, sig("2024-03-04 08:06", 1, 5.0, 15.0), cfg)["trades"].iloc[0]
+    assert t.reason == "TP1+BE", t.reason
+    entry = 2000 + SPREAD
+    expect = 0.5 * 5.0 + 0.5 * 0.1
+    assert abs((t.exit - entry) - expect) < 1e-9
+
+
+def test_trailing_stop():
+    # рост на +10, затем откат на 4: трейлинг 1R (=$3) от максимума, включается после +1R
+    path = [2000] * 6 + list(np.linspace(2000, 2010, 11)) + list(np.linspace(2010, 2000, 11))
+    m1 = make_m1(path)
+    cfg = bt.Config(initial_equity=10_000, risk_pct=1.0, slippage=0.0, trail_start_r=1.0, trail_r=1.0)
+    t = bt.run(m1, sig("2024-03-04 08:06", 1, 3.0, 50.0), cfg)["trades"].iloc[0]
+    assert t.reason == "TRAIL" and t.pnl > 0
+    # стоп = максимум закрытых минут (2010.1) − 3 = 2007.1
+    assert abs(t.exit - 2007.1) < 1e-6, t.exit
+
+
+def test_limit_entry_fill_and_miss():
+    # лимит на 0.2R = $1 ниже ask: цена опускается на 2 — исполнение по лимиту
+    path = [2000] * 6 + [1999, 1998, 1998] + list(np.linspace(1998, 2010, 12))
+    m1 = make_m1(path)
+    cfg = bt.Config(initial_equity=10_000, risk_pct=1.0, slippage=0.05, entry_mode="limit",
+                    limit_off_r=0.2, limit_wait=10)
+    t = bt.run(m1, sig("2024-03-04 08:06", 1, 5.0, 5.0), cfg)["trades"].iloc[0]
+    assert abs(t.entry - (2000 + SPREAD - 1.0)) < 1e-9 and t.reason == "TP"
+    # цена не опускается — лимит не исполнен, сделки нет
+    m1 = make_m1([2000] * 6 + list(np.linspace(2000, 2010, 15)))
+    assert bt.run(m1, sig("2024-03-04 08:06", 1, 5.0, 5.0), cfg)["trades"].empty
+
+
 if __name__ == "__main__":
     fns = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     for f in fns:

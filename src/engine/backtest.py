@@ -50,6 +50,20 @@ class Config:
     be_r: float | None = None           # перенос стопа в безубыток после хода на be_r × стоп
     be_offset: float = 0.10             # новый стоп = вход ± be_offset ($/унцию)
     single_position: bool = True        # False — «бумажный» режим: каждый сигнал отдельно
+    # управление выходом (можно переопределить колонками сигнала с теми же именами)
+    tp1_r: float | None = None          # частичная фиксация на tp1_r × стоп
+    tp1_frac: float = 0.5               # доля позиции, закрываемая на tp1
+    be_after_tp1: bool = True           # после tp1 стоп остатка — в безубыток
+    trail_start_r: float | None = None  # трейлинг включается после хода на trail_start_r × стоп
+    trail_r: float = 1.0                # дистанция трейлинга в долях стопа
+    # вход
+    entry_mode: str = "market"          # "market" или "limit"
+    limit_off_r: float = 0.2            # лимит на limit_off_r × стоп лучше цены сигнала
+    limit_wait: int = 30                # минут ждать исполнения лимита
+
+
+EXIT_KEYS = ("be_r", "be_offset", "tp1_r", "tp1_frac", "be_after_tp1", "trail_start_r", "trail_r",
+             "entry_mode", "limit_off_r", "limit_wait")
 
 
 @dataclass
@@ -80,6 +94,110 @@ def _first_true(mask: np.ndarray) -> int:
         return -1
     i = int(np.argmax(mask))
     return i if mask[i] else -1
+
+
+def _first_true_from(mask: np.ndarray, start: int) -> int:
+    h = _first_true(mask[start:])
+    return h + start if h >= 0 else -1
+
+
+def _simulate(a: M1Arrays, i: int, j_end: int, side: int, sl_d: float, tp_d: float, opt: dict, cfg):
+    """Исполнение одной сделки. Всё считается в «длинных» координатах x = side × цена:
+    для продажи берутся цены ask со знаком минус, так одна логика обслуживает обе стороны.
+
+    Линия стопа на минуте t зависит только от максимума ЗАКРЫТЫХ минут до t (без заглядывания):
+    исходный стоп → безубыток (be_r) → трейлинг (trail_start_r, trail_r) → безубыток после tp1.
+    Если стоп и цель задеты в одной минуте — засчитывается стоп.
+    Возвращает (fill_i, entry, exit_avg, exit_i, reason, worst_x, pnl_per_oz) или None.
+    """
+    slip = cfg.slippage
+    N = len(a.t)
+    sgn = 1.0 if side > 0 else -1.0
+
+    def ex_side(lo, hi):
+        """Окно цен стороны выхода [lo, hi) в «длинных» координатах."""
+        if side > 0:
+            return a.bid_high[lo:hi], a.bid_low[lo:hi], a.bid_open[lo:hi]
+        return -a.ask_low[lo:hi], -a.ask_high[lo:hi], -a.ask_open[lo:hi]
+
+    def open_at(t):
+        t = min(t, N - 1)
+        return a.bid_open[t] if side > 0 else -a.ask_open[t]
+
+    # --- вход (сторона входа: ask для покупки, bid для продажи)
+    eo_i = a.ask_open[i] if side > 0 else -a.bid_open[i]
+    if opt["entry_mode"] == "limit":
+        lim = eo_i - opt["limit_off_r"] * sl_d
+        stop_t = min(j_end, i + int(opt["limit_wait"]))
+        el = a.ask_low[i:stop_t] if side > 0 else -a.bid_high[i:stop_t]
+        k = _first_true(el <= lim)
+        if k < 0:
+            return None
+        s = i + k
+        eo_s = a.ask_open[s] if side > 0 else -a.bid_open[s]
+        entry = min(lim, eo_s)
+    else:
+        s = i
+        entry = eo_i + slip
+    e = min(max(j_end, s + 1), N)
+    Hs, Ls, Os = ex_side(s, e)
+    n = len(Hs)
+
+    sl0 = entry - sl_d
+    runmax = np.maximum.accumulate(np.r_[entry, Hs[:-1]])  # максимум закрытых минут до t
+    stop = np.full(n, sl0)
+    be_r = opt["be_r"]
+    if be_r is not None:
+        stop = np.where(runmax >= entry + be_r * sl_d, np.maximum(stop, entry + opt["be_offset"]), stop)
+    if opt["trail_start_r"] is not None:
+        tr = runmax - opt["trail_r"] * sl_d
+        stop = np.where(runmax >= entry + opt["trail_start_r"] * sl_d, np.maximum(stop, tr), stop)
+
+    def stop_exit(t):
+        lvl = stop[t]
+        px = lvl if t == 0 else min(lvl, Os[t])
+        return px - slip
+
+    def reason_of(t):
+        if stop[t] <= sl0 + 1e-9:
+            return "SL"
+        return "BE" if stop[t] <= entry + opt["be_offset"] + 1e-9 else "TRAIL"
+
+    t_s = _first_true(Ls <= stop)
+    tp1_r = opt["tp1_r"]
+    tpf = entry + tp_d
+
+    if tp1_r is not None and tp1_r * sl_d < tp_d:
+        tp1 = entry + tp1_r * sl_d
+        t1 = _first_true(Hs >= tp1)
+        if t1 >= 0 and (t_s < 0 or t1 < t_s):
+            f = float(opt["tp1_frac"])
+            if opt["be_after_tp1"]:
+                stop[t1 + 1:] = np.maximum(stop[t1 + 1:], entry + opt["be_offset"])
+            t_s2 = _first_true_from(Ls <= stop, t1 + 1)
+            t_tp = _first_true_from(Hs >= tpf, t1 + 1)
+            if t_s2 >= 0 and (t_tp < 0 or t_s2 <= t_tp):
+                x2, xt, rsn = stop_exit(t_s2), t_s2, "TP1+" + reason_of(t_s2)
+            elif t_tp >= 0:
+                x2, xt, rsn = tpf, t_tp, "TP1+TP"
+            else:
+                xt, rsn = n, "TP1+TIME"
+                x2 = open_at(e)
+            pnl = f * (tp1 - entry) + (1 - f) * (x2 - entry)
+            worst = min(Ls[: xt + 1].min(), x2) - entry
+            exit_avg = entry + pnl
+            return s, sgn * entry, sgn * exit_avg, s + xt, rsn, worst, pnl
+
+    t_tp = _first_true(Hs >= tpf)
+    if t_s >= 0 and (t_tp < 0 or t_s <= t_tp):
+        xt, x, rsn = t_s, stop_exit(t_s), reason_of(t_s)
+    elif t_tp >= 0:
+        xt, x, rsn = t_tp, tpf, "TP"
+    else:
+        xt, rsn = n, "TIME"
+        x = open_at(e)
+    worst = min(Ls[: xt + 1].min(), x) - entry
+    return s, sgn * entry, sgn * x, s + xt, rsn, worst, x - entry
 
 
 def run(
@@ -153,82 +271,22 @@ def run(
         if lots < cfg.min_lot:
             continue
 
-        if side > 0:
-            entry = a.ask_open[i] + cfg.slippage
-            sl_p, tp_p = entry - sl_d, entry + tp_d
-        else:
-            entry = a.bid_open[i] - cfg.slippage
-            sl_p, tp_p = entry + sl_d, entry - tp_d
-
         # окно сделки: до принудительного закрытия или max_min
         fc = ts.normalize() + pd.Timedelta(hours=fc_h, minutes=fc_m)
         end_t = fc.as_unit("ns").value
         if "max_min" in row and pd.notna(row.get("max_min")):
             end_t = min(end_t, a.t[i] + int(row["max_min"]) * NS_MIN)
-        j_end = int(np.searchsorted(a.t, end_t, side="left"))
-        j_end = max(j_end, i + 1)
-        w = slice(i, min(j_end, len(a.t)))
+        j_end = min(max(int(np.searchsorted(a.t, end_t, side="left")), i + 1), len(a.t) - 1)
 
-        if side > 0:
-            sl_hits = a.bid_low[w] <= sl_p
-            hit_tp = _first_true(a.bid_high[w] >= tp_p)
-        else:
-            sl_hits = a.ask_high[w] >= sl_p
-            hit_tp = _first_true(a.ask_low[w] <= tp_p)
-        hit_sl = _first_true(sl_hits)
-        be_r = row.get("be_r", cfg.be_r) if "be_r" in row else cfg.be_r
-        moved_to_be = False
-        if be_r is not None and pd.notna(be_r):
-            trig = entry + side * be_r * sl_d
-            fav = (a.bid_high[w] >= trig) if side > 0 else (a.ask_low[w] <= trig)
-            hb = _first_true(fav)
-            # перенос действует только если триггер наступил до стопа и до тейка
-            if hb >= 0 and (hit_sl < 0 or hb < hit_sl) and (hit_tp < 0 or hb < hit_tp):
-                be_p = entry + side * cfg.be_offset
-                rest = slice(w.start + hb + 1, w.stop)
-                if side > 0:
-                    h2 = _first_true(a.bid_low[rest] <= be_p)
-                else:
-                    h2 = _first_true(a.ask_high[rest] >= be_p)
-                if h2 >= 0:
-                    h2 += hb + 1
-                if h2 >= 0 and (hit_tp < 0 or h2 < hit_tp):
-                    hit_sl, sl_p, moved_to_be = h2, be_p, True
-                else:
-                    hit_sl = -1  # исходный стоп уже недостижим раньше тейка
-
-        n = w.stop - w.start
-        cand = [(hit_sl, 0), (hit_tp, 1)]
-        cand = [(h, p) for h, p in cand if h >= 0]
-        if cand:
-            h, prio = min(cand)  # при равенстве — стоп (prio 0)
-            xi = i + h
-            if prio == 0:
-                reason = "BE" if moved_to_be else "SL"
-                if side > 0:
-                    px_open = a.bid_open[xi] if h > 0 else sl_p
-                    exit_p = min(sl_p, px_open) - cfg.slippage
-                else:
-                    px_open = a.ask_open[xi] if h > 0 else sl_p
-                    exit_p = max(sl_p, px_open) + cfg.slippage
-            else:
-                reason = "TP"
-                exit_p = tp_p
-        else:
-            xi = min(j_end, len(a.t) - 1)
-            reason = "TIME"
-            exit_p = a.bid_open[xi] if side > 0 else a.ask_open[xi]
-            n = xi - i
-
-        span = slice(i, max(xi, i) + 1)
-        if side > 0:
-            worst = min(a.bid_low[span].min(), exit_p)
-            mae = (worst - entry) * CONTRACT_OZ * lots
-        else:
-            worst = max(a.ask_high[span].max(), exit_p)
-            mae = (entry - worst) * CONTRACT_OZ * lots
-
-        pnl = side * (exit_p - entry) * CONTRACT_OZ * lots - cfg.commission_per_lot * lots
+        opt = {k: (row[k] if k in row and pd.notna(row[k]) else getattr(cfg, k)) for k in EXIT_KEYS}
+        sim = _simulate(a, i, j_end, side, sl_d, tp_d, opt, cfg)
+        if sim is None:
+            continue  # лимитный ордер не исполнился
+        fill_i, entry, exit_p, xi, reason, worst_x, pnl_oz = sim
+        ts = a.index[fill_i]
+        sl_p, tp_p = entry - side * sl_d, entry + side * tp_d
+        mae = min(worst_x, 0.0) * CONTRACT_OZ * lots
+        pnl = pnl_oz * CONTRACT_OZ * lots - cfg.commission_per_lot * lots
         eq_before = equity
         equity += pnl
         day_pnl += pnl
