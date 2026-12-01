@@ -1,0 +1,114 @@
+"""Проверки движка на искусственных минутках с заранее известным исходом."""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src" / "engine"))
+import backtest as bt  # noqa: E402
+from data import resample  # noqa: E402
+
+SPREAD = 0.2
+
+
+def make_m1(path, start="2024-03-04 08:00"):
+    """path: список bid-цен закрытия; high/low = ±0.1 от open/close."""
+    idx = pd.date_range(start, periods=len(path), freq="1min", tz="UTC")
+    c = np.array(path, dtype=float)
+    o = np.r_[c[0], c[:-1]]
+    hi = np.maximum(o, c) + 0.1
+    lo = np.minimum(o, c) - 0.1
+    df = pd.DataFrame({"bid_open": o, "bid_high": hi, "bid_low": lo, "bid_close": c}, index=idx)
+    for k in ("open", "high", "low", "close"):
+        df[f"ask_{k}"] = df[f"bid_{k}"] + SPREAD
+    df["spread_mean"] = SPREAD
+    df["spread_max"] = SPREAD
+    df["ticks"] = 10
+    return df
+
+
+def sig(time, side, sl, tp, **kw):
+    return pd.DataFrame([{"time": pd.Timestamp(time), "side": side, "sl": sl, "tp": tp, **kw}])
+
+
+CFG = bt.Config(initial_equity=10_000, risk_pct=1.0, slippage=0.0)
+
+
+def test_long_tp():
+    m1 = make_m1([2000] * 5 + list(np.linspace(2000, 2010, 20)) + [2010] * 5)
+    res = bt.run(m1, sig("2024-03-04 08:05", 1, 5.0, 5.0), CFG)
+    t = res["trades"].iloc[0]
+    assert t.reason == "TP", t
+    assert abs(t.entry - (2000 + SPREAD)) < 1e-9          # вход по ask
+    assert abs(t.lots - 0.2) < 1e-9                       # 1% от 10 000 = $100 / ($5 × 100)
+    assert abs(t.pnl - 100.0) < 1e-6
+
+
+def test_long_sl_and_short_uses_ask():
+    m1 = make_m1([2000] * 5 + list(np.linspace(2000, 1990, 20)) + [1990] * 5)
+    t = bt.run(m1, sig("2024-03-04 08:05", 1, 5.0, 5.0), CFG)["trades"].iloc[0]
+    assert t.reason == "SL" and abs(t.pnl + 100.0) < 1e-6
+    t = bt.run(m1, sig("2024-03-04 08:05", -1, 5.0, 5.0), CFG)["trades"].iloc[0]
+    assert t.reason == "TP" and abs(t.entry - 2000.0) < 1e-9  # продажа по bid
+    # тейк короткой сделки проверяется по ask: ask_low <= 1995 значит bid <= 1994.8
+    assert t.exit == 1995.0
+
+
+def test_both_hit_same_minute_counts_stop():
+    path = [2000] * 6 + [2000] * 3
+    m1 = make_m1(path)
+    m1.iloc[7, m1.columns.get_loc("bid_high")] = 2010
+    m1.iloc[7, m1.columns.get_loc("bid_low")] = 1990
+    m1.iloc[7, m1.columns.get_loc("ask_high")] = 2010 + SPREAD
+    m1.iloc[7, m1.columns.get_loc("ask_low")] = 1990 + SPREAD
+    t = bt.run(m1, sig("2024-03-04 08:06", 1, 5.0, 5.0), CFG)["trades"].iloc[0]
+    assert t.reason == "SL"
+
+
+def test_gap_through_stop_exits_at_open():
+    path = [2000] * 6 + [2000, 2000]
+    m1 = make_m1(path + [1980, 1980])
+    m1.iloc[8, m1.columns.get_loc("bid_open")] = 1980
+    m1.iloc[8, m1.columns.get_loc("bid_high")] = 1980.1
+    t = bt.run(m1, sig("2024-03-04 08:06", 1, 5.0, 5.0), CFG)["trades"].iloc[0]
+    assert t.reason == "SL" and t.exit == 1980.0
+
+
+def test_force_close_and_no_late_entries():
+    m1 = make_m1([2000] * 120, start="2024-03-04 20:00")
+    assert bt.run(m1, sig("2024-03-04 20:10", 1, 5.0, 5.0), CFG)["trades"].empty  # после 20:00
+    m1 = make_m1([2000] * 120, start="2024-03-04 19:30")
+    t = bt.run(m1, sig("2024-03-04 19:40", 1, 5.0, 5.0), CFG)["trades"].iloc[0]
+    assert t.reason == "TIME" and t.exit_time == pd.Timestamp("2024-03-04 20:45", tz="UTC")
+
+
+def test_resample_has_no_lookahead():
+    m1 = make_m1(list(np.arange(30, dtype=float) + 2000))
+    h = resample(m1, "15min")
+    # бар с меткой 08:15 содержит минуты 08:00–08:14, его close = цена минуты 08:14
+    assert h.loc[pd.Timestamp("2024-03-04 08:15", tz="UTC"), "close"] == 2014.0
+
+
+def test_one_position_at_a_time():
+    m1 = make_m1([2000] * 60)
+    s = pd.concat([sig("2024-03-04 08:05", 1, 5.0, 5.0, max_min=30),
+                   sig("2024-03-04 08:10", 1, 5.0, 5.0, max_min=30)])
+    assert len(bt.run(m1, s, CFG)["trades"]) == 1
+
+
+def test_drawdown_counts_open_trade_low():
+    path = [2000] * 5 + list(np.linspace(2000, 1996, 10)) + list(np.linspace(1996, 2010, 20))
+    m1 = make_m1(path)
+    res = bt.run(m1, sig("2024-03-04 08:05", 1, 5.0, 10.0), CFG)
+    m = bt.metrics(res)
+    assert m["win_rate"] == 1.0 and m["max_dd"] > 0.007  # было −$84 по ходу сделки
+
+
+if __name__ == "__main__":
+    fns = [v for k, v in dict(globals()).items() if k.startswith("test_")]
+    for f in fns:
+        f()
+        print("OK ", f.__name__)
+    print(f"Все {len(fns)} тестов пройдены")
