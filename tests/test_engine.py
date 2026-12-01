@@ -169,6 +169,19 @@ def test_rollovers_and_swing_swap():
     assert abs(t.pnl - (-SPREAD * 100 * t.lots - 50.0 * t.lots)) < 1e-6
 
 
+def test_absolute_limit_and_cancel_on_target():
+    # лимит на покупку 1997 (ask), стоп 5 и цель 6 от цены ордера
+    path = [2000] * 6 + list(np.linspace(2000, 1996, 5)) + list(np.linspace(1996, 2005, 10))
+    m1 = make_m1(path)
+    cfg = bt.Config(initial_equity=10_000, risk_pct=1.0, slippage=0.0)
+    s = sig("2024-03-04 08:06", 1, 5.0, 6.0, limit_price=1997.0, limit_wait=30)
+    t = bt.run(m1, s, cfg)["trades"].iloc[0]
+    assert t.entry == 1997.0 and t.reason == "TP" and abs(t.exit - 2003.0) < 1e-9
+    # цена сразу уходит к цели, не коснувшись лимита — ордер отменяется
+    m1 = make_m1([2000] * 6 + list(np.linspace(2000, 2010, 15)))
+    assert bt.run(m1, sig("2024-03-04 08:06", 1, 5.0, 6.0, limit_price=1997.0, limit_wait=30), cfg)["trades"].empty
+
+
 if __name__ == "__main__":
     fns = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     for f in fns:

@@ -146,7 +146,24 @@ def _simulate(a: M1Arrays, i: int, j_end: int, side: int, sl_d: float, tp_d: flo
 
     # --- вход (сторона входа: ask для покупки, bid для продажи)
     eo_i = a.ask_open[i] if side > 0 else -a.bid_open[i]
-    if opt["entry_mode"] == "limit":
+    if opt.get("limit_price") is not None:
+        # лимит на абсолютной цене (ICT: граница FVG, OTE); отмена, если цель достигнута раньше
+        lim = sgn * float(opt["limit_price"])
+        stop_t = min(j_end, i + int(opt["limit_wait"]))
+        el = a.ask_low[i:stop_t] if side > 0 else -a.bid_high[i:stop_t]
+        k = _first_true(el <= lim)
+        if opt.get("cancel_on_target", True):
+            hx, _, _ = ex_side(i, stop_t)
+            kt = _first_true(hx >= lim + tp_d)
+            if kt >= 0 and (k < 0 or kt < k):
+                return None
+        if k < 0:
+            return None
+        s = i + k
+        eo_s = a.ask_open[s] if side > 0 else -a.bid_open[s]
+        entry = min(lim, eo_s)
+        ref = lim
+    elif opt["entry_mode"] == "limit":
         lim = eo_i - opt["limit_off_r"] * sl_d
         stop_t = min(j_end, i + int(opt["limit_wait"]))
         el = a.ask_low[i:stop_t] if side > 0 else -a.bid_high[i:stop_t]
@@ -156,14 +173,16 @@ def _simulate(a: M1Arrays, i: int, j_end: int, side: int, sl_d: float, tp_d: flo
         s = i + k
         eo_s = a.ask_open[s] if side > 0 else -a.bid_open[s]
         entry = min(lim, eo_s)
+        ref = entry
     else:
         s = i
         entry = eo_i + slip
+        ref = entry
     e = min(max(j_end, s + 1), N)
     Hs, Ls, Os = ex_side(s, e)
     n = len(Hs)
 
-    sl0 = entry - sl_d
+    sl0 = ref - sl_d   # уровни считаются от цены ордера (для абсолютного лимита) или от входа
     runmax = np.maximum.accumulate(np.r_[entry, Hs[:-1]])  # максимум закрытых минут до t
     stop = np.full(n, sl0)
     be_r = opt["be_r"]
@@ -185,7 +204,7 @@ def _simulate(a: M1Arrays, i: int, j_end: int, side: int, sl_d: float, tp_d: flo
 
     t_s = _first_true(Ls <= stop)
     tp1_r = opt["tp1_r"]
-    tpf = entry + tp_d
+    tpf = ref + tp_d
 
     if tp1_r is not None and tp1_r * sl_d < tp_d:
         tp1 = entry + tp1_r * sl_d
@@ -303,6 +322,9 @@ def run(
         j_end = min(max(int(np.searchsorted(a.t, end_t, side="left")), i + 1), len(a.t) - 1)
 
         opt = {k: (row[k] if k in row and pd.notna(row[k]) else getattr(cfg, k)) for k in EXIT_KEYS}
+        opt["limit_price"] = row["limit_price"] if "limit_price" in row and pd.notna(row["limit_price"]) else None
+        if "limit_wait" in row and pd.notna(row["limit_wait"]):
+            opt["limit_wait"] = row["limit_wait"]
         sim = _simulate(a, i, j_end, side, sl_d, tp_d, opt, cfg)
         if sim is None:
             continue  # лимитный ордер не исполнился
