@@ -28,9 +28,13 @@ def load_spec(path: Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def run_candidate(spec: dict, m1: pd.DataFrame, micro_df: pd.DataFrame, use_team: bool = True) -> dict:
+def run_candidate(spec: dict, m1: pd.DataFrame, micro_df: pd.DataFrame, use_team: bool = True,
+                  start: str | None = None) -> dict:
+    """start — учитывать сигналы только с этой даты (раньше — разогрев индикаторов)."""
     L.MAX_SL = spec["max_sl"]
     A = bt.M1Arrays(m1)
+    if start is not None:
+        A.trading_days = A.trading_days[A.trading_days >= pd.Timestamp(start, tz="UTC")]
     ctx = L.Context(m1)
     mf = MicroFeatures(m1, micro_df)
     team = Team(ctx, TeamParams(**spec["team"])) if use_team else None
@@ -39,6 +43,8 @@ def run_candidate(spec: dict, m1: pd.DataFrame, micro_df: pd.DataFrame, use_team
         s = L.STRATEGIES[mem["strategy"]](ctx, **mem["params"])
         f = mf.build(pd.DatetimeIndex(pd.to_datetime(s.time, utc=True)), s.side.to_numpy())
         mask = np.ones(len(s), bool)
+        if start is not None:
+            mask &= (pd.to_datetime(s.time, utc=True) >= pd.Timestamp(start, tz="UTC")).to_numpy()
         for rule, thr in mem["filter"].items():
             feat, op = rule.rsplit("_", 1)
             mask &= (f[feat] <= thr).to_numpy() if op == "le" else (f[feat] >= thr).to_numpy()
