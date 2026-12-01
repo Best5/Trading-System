@@ -106,6 +106,18 @@ def test_drawdown_counts_open_trade_low():
     assert m["win_rate"] == 1.0 and m["max_dd"] > 0.007  # было −$84 по ходу сделки
 
 
+def test_breakeven():
+    # цена +4 (триггер 0.5R при стопе 5 = +2.5), затем падает ниже входа
+    path = [2000] * 6 + list(np.linspace(2000, 2004, 8)) + list(np.linspace(2004, 1990, 15))
+    m1 = make_m1(path)
+    cfg = bt.Config(initial_equity=10_000, risk_pct=1.0, slippage=0.0, be_r=0.5, be_offset=0.1)
+    t = bt.run(m1, sig("2024-03-04 08:06", 1, 5.0, 10.0), cfg)["trades"].iloc[0]
+    assert t.reason == "BE" and abs(t.exit - (t.entry + 0.1)) < 1e-9 and t.pnl > 0
+    # без безубытка та же сделка закрывается по стопу
+    t = bt.run(m1, sig("2024-03-04 08:06", 1, 5.0, 10.0), CFG)["trades"].iloc[0]
+    assert t.reason == "SL"
+
+
 if __name__ == "__main__":
     fns = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     for f in fns:

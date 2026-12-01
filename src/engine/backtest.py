@@ -47,6 +47,9 @@ class Config:
     dd_halve_risk_pct: float = 5.0      # при такой просадке риск уменьшается вдвое
     dd_stop_pct: float = 7.5            # аварийная остановка торговли
     kill_switch: bool = True            # False — для исследования: торговля не останавливается
+    be_r: float | None = None           # перенос стопа в безубыток после хода на be_r × стоп
+    be_offset: float = 0.10             # новый стоп = вход ± be_offset ($/унцию)
+    single_position: bool = True        # False — «бумажный» режим: каждый сигнал отдельно
 
 
 @dataclass
@@ -73,8 +76,10 @@ class M1Arrays:
 
 
 def _first_true(mask: np.ndarray) -> int:
+    if mask.size == 0:
+        return -1
     i = int(np.argmax(mask))
-    return i if mask.size and mask[i] else -1
+    return i if mask[i] else -1
 
 
 def run(
@@ -106,7 +111,7 @@ def run(
             continue
         if a.t[i] - sig_t[k] > cfg.max_stale_min * NS_MIN:
             continue
-        if i <= busy_until:
+        if cfg.single_position and i <= busy_until:
             continue
         ts = a.index[i]
         if not (cfg.entry_start_hour <= ts.hour < cfg.entry_end_hour) or ts.weekday() >= 5:
@@ -129,7 +134,7 @@ def run(
         risk_mult = 1.0
         if gatekeeper is not None:
             ctx = {"equity": equity, "peak": peak, "dd": dd_now, "day_pnl": day_pnl,
-                   "open_trades": 0, "time": ts}
+                   "open_trades": 0, "time": ts, "trades": trades}
             approved, risk_mult, reason = gatekeeper(row, ctx)
             decisions.append({"time": ts, "tag": row.get("tag", ""), "approved": approved,
                               "risk_mult": risk_mult, "reason": reason})
@@ -165,11 +170,32 @@ def run(
         w = slice(i, min(j_end, len(a.t)))
 
         if side > 0:
-            hit_sl = _first_true(a.bid_low[w] <= sl_p)
+            sl_hits = a.bid_low[w] <= sl_p
             hit_tp = _first_true(a.bid_high[w] >= tp_p)
         else:
-            hit_sl = _first_true(a.ask_high[w] >= sl_p)
+            sl_hits = a.ask_high[w] >= sl_p
             hit_tp = _first_true(a.ask_low[w] <= tp_p)
+        hit_sl = _first_true(sl_hits)
+        be_r = row.get("be_r", cfg.be_r) if "be_r" in row else cfg.be_r
+        moved_to_be = False
+        if be_r is not None and pd.notna(be_r):
+            trig = entry + side * be_r * sl_d
+            fav = (a.bid_high[w] >= trig) if side > 0 else (a.ask_low[w] <= trig)
+            hb = _first_true(fav)
+            # перенос действует только если триггер наступил до стопа и до тейка
+            if hb >= 0 and (hit_sl < 0 or hb < hit_sl) and (hit_tp < 0 or hb < hit_tp):
+                be_p = entry + side * cfg.be_offset
+                rest = slice(w.start + hb + 1, w.stop)
+                if side > 0:
+                    h2 = _first_true(a.bid_low[rest] <= be_p)
+                else:
+                    h2 = _first_true(a.ask_high[rest] >= be_p)
+                if h2 >= 0:
+                    h2 += hb + 1
+                if h2 >= 0 and (hit_tp < 0 or h2 < hit_tp):
+                    hit_sl, sl_p, moved_to_be = h2, be_p, True
+                else:
+                    hit_sl = -1  # исходный стоп уже недостижим раньше тейка
 
         n = w.stop - w.start
         cand = [(hit_sl, 0), (hit_tp, 1)]
@@ -178,7 +204,7 @@ def run(
             h, prio = min(cand)  # при равенстве — стоп (prio 0)
             xi = i + h
             if prio == 0:
-                reason = "SL"
+                reason = "BE" if moved_to_be else "SL"
                 if side > 0:
                     px_open = a.bid_open[xi] if h > 0 else sl_p
                     exit_p = min(sl_p, px_open) - cfg.slippage
@@ -211,7 +237,7 @@ def run(
             "entry": entry, "exit": exit_p, "sl": sl_p, "tp": tp_p, "lots": lots, "pnl": pnl,
             "r": pnl / (sl_d * CONTRACT_OZ * lots), "mae": min(mae, 0.0), "reason": reason,
             "tag": row.get("tag", ""), "eq_before": eq_before, "eq_after": equity,
-            "peak_before": peak,
+            "peak_before": peak, "sig_k": k,
         })
         peak = max(peak, equity)
         busy_until = xi
