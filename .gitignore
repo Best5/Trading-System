@@ -1,0 +1,19 @@
+# Котировки и сейф не хранятся в репозитории
+market_data/
+data/
+*.zip
+*.parquet
+*.csv
+!configs/*.csv
+
+# Секреты
+.env
+*.key
+secrets*
+credentials*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
