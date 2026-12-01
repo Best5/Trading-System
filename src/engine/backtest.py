@@ -54,6 +54,7 @@ class Config:
     be_r: float | None = None           # перенос стопа в безубыток после хода на be_r × стоп
     be_offset: float = 0.10             # новый стоп = вход ± be_offset ($/унцию)
     single_position: bool = True        # False — «бумажный» режим: каждый сигнал отдельно
+    reentry_same_minute: bool = False   # True — переворот: новый вход на минуте закрытия прошлой сделки
     # управление выходом (можно переопределить колонками сигнала с теми же именами)
     tp1_r: float | None = None          # частичная фиксация на tp1_r × стоп
     tp1_frac: float = 0.5               # доля позиции, закрываемая на tp1
@@ -269,7 +270,7 @@ def run(
             continue
         if a.t[i] - sig_t[k] > cfg.max_stale_min * NS_MIN:
             continue
-        if cfg.single_position and i <= busy_until:
+        if cfg.single_position and (i < busy_until or (i == busy_until and not cfg.reentry_same_minute)):
             continue
         ts = a.index[i]
         if not (cfg.entry_start_hour <= ts.hour < cfg.entry_end_hour) or ts.weekday() >= 5:
