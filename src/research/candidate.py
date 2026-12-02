@@ -38,10 +38,9 @@ def run_candidate(spec: dict, m1: pd.DataFrame, micro_df: pd.DataFrame, use_team
         A.trading_days = A.trading_days[A.trading_days >= pd.Timestamp(start, tz="UTC")]
     ctx = L.Context(m1)
     mf = MicroFeatures(m1, micro_df)
-    team = Team(ctx, TeamParams(**spec["team"])) if use_team else None
     ctx.micro = micro_df
     env_cache = {}
-    out = {}
+    sigs, cfgs = {}, {}
     for key, mem in spec["members"].items():
         s = L.STRATEGIES[mem["strategy"]](ctx, **mem["params"])
         t_idx = pd.DatetimeIndex(pd.to_datetime(s.time, utc=True))
@@ -62,9 +61,25 @@ def run_candidate(spec: dict, m1: pd.DataFrame, micro_df: pd.DataFrame, use_team
         for rule, thr in mem["filter"].items():
             feat, op = rule.rsplit("_", 1)
             mask &= (f[feat] <= thr).to_numpy() if op == "le" else (f[feat] >= thr).to_numpy()
-        cfg = bt.Config(**spec["engine"], **mem["engine"])
-        res = bt.run(A, s[mask].reset_index(drop=True), cfg, gatekeeper=team)
-        out[key] = res
+        sigs[key] = s[mask].reset_index(drop=True)
+        cfgs[key] = bt.Config(**spec["engine"], **mem["engine"])
+    team = None
+    if use_team:
+        tp = dict(spec["team"])
+        use_paper = tp.pop("paper", False)
+        paper = None
+        if use_paper:
+            # «бумажные» результаты всех сигналов: риск-менеджеры видят только закрывшиеся к моменту решения
+            pcs = []
+            for key, s_ in sigs.items():
+                pc = dict(spec["engine"], **spec["members"][key]["engine"], single_position=False,
+                          kill_switch=False, daily_loss_limit_pct=100)
+                pcs.append(bt.run(A, s_, bt.Config(**pc))["trades"])
+            paper = pd.concat(pcs, ignore_index=True)
+        team = Team(ctx, TeamParams(**tp), paper=paper)
+    out = {}
+    for key, s_ in sigs.items():
+        out[key] = bt.run(A, s_, cfgs[key], gatekeeper=team)
     trades = pd.concat([r["trades"] for r in out.values()], ignore_index=True)
     m = C.portfolio_metrics(trades, A.trading_days, spec["engine"]["initial_equity"])
     y = trades.entry_time.dt.year
