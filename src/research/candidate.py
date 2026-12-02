@@ -20,6 +20,7 @@ import library as L  # noqa: E402
 import combos as C  # noqa: E402
 from micro import MicroFeatures  # noqa: E402
 from team import Team, TeamParams  # noqa: E402
+import tv_popular as TVP  # noqa: E402
 
 PF = lambda x: float(x[x > 0].sum() / -x[x <= 0].sum()) if (x <= 0).any() else 99.0
 
@@ -38,10 +39,23 @@ def run_candidate(spec: dict, m1: pd.DataFrame, micro_df: pd.DataFrame, use_team
     ctx = L.Context(m1)
     mf = MicroFeatures(m1, micro_df)
     team = Team(ctx, TeamParams(**spec["team"])) if use_team else None
+    ctx.micro = micro_df
+    env_cache = {}
     out = {}
     for key, mem in spec["members"].items():
         s = L.STRATEGIES[mem["strategy"]](ctx, **mem["params"])
-        f = mf.build(pd.DatetimeIndex(pd.to_datetime(s.time, utc=True)), s.side.to_numpy())
+        t_idx = pd.DatetimeIndex(pd.to_datetime(s.time, utc=True))
+        f = mf.build(t_idx, s.side.to_numpy())
+        # признаки популярных индикаторов TradingView (Trade Environment Filter, VWAP, KAMA): имя_ТФ, напр. vwap_z_4h
+        for rule in mem["filter"]:
+            feat = rule.rsplit("_", 1)[0]
+            if feat in f.columns:
+                continue
+            col, tf = feat.rsplit("_", 1)
+            if tf not in env_cache:
+                env_cache[tf] = TVP.env_score(ctx, tf)
+            v = ctx.asof(env_cache[tf][col], t_idx)
+            f[feat] = v * s.side.to_numpy() if col in ("env_dir", "vwap_z") else v
         mask = np.ones(len(s), bool)
         if start is not None:
             mask &= (pd.to_datetime(s.time, utc=True) >= pd.Timestamp(start, tz="UTC")).to_numpy()
