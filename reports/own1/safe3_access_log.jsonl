@@ -1,0 +1,3 @@
+{"event": "grant", "granted_at": "2026-12-03T14:45:10.095582+00:00", "report": "reports/own1/od1_noswap_discovery.json", "report_sha256": "cb92e8efea01d6b95179d631e70b01621efb237337f1c3557e501b57509e67e4", "candidates": ["OWN1-OD1"], "at": "2026-12-03T14:45:10.096272+00:00"}
+{"event": "read", "candidate": "OWN1-OD1", "repeat": false, "at": "2026-12-03T14:45:10.096617+00:00"}
+{"event": "post_check_read", "candidate": "OWN1-OD1", "purpose": "разбор после однократной проверки: спред по годам и движение mid в окне OD1; напрямую из файлов, не через load_holdout; вердикт не менялся", "at": "2026-12-03T14:46:07.829068+00:00"}
