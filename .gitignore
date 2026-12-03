@@ -1,6 +1,6 @@
 # Котировки и сейф не хранятся в репозитории
 market_data/
-data/
+/data/
 *.zip
 *.parquet
 *.csv
