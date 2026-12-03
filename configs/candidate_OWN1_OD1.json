@@ -1,0 +1,19 @@
+{
+  "id": "OWN1-OD1",
+  "name": "Ночной дрейф через дневной перерыв Exness",
+  "symbol": "XAUUSD",
+  "rules": {
+    "days": "понедельник–четверг по Нью-Йорку",
+    "entry": "покупка в 16:50 America/New_York (первая минута ≥ 16:50, не позже 16:55), ask + $0.05",
+    "exit": "продажа в 20:00 America/New_York того же вечера (после открытия в 18:00), bid − $0.05",
+    "stop": "2 × ATR(H1, 24) по mid, по закрытым часам; стоп по bid; гэп через стоп — выход по открытию",
+    "take_profit": null,
+    "filter": null
+  },
+  "risk_pct": 0.5,
+  "lot_oz": 100,
+  "swap_long_usd_per_lot_night": 0.0,
+  "swap_note": "Счёт Exness со статусом swap-free по XAUUSD. Для сравнения отчёт считает и со свопом −45.5 (среда ×3).",
+  "discovery_2019_2026": {"trades": 1582, "wr": 0.535, "payoff": 1.22, "pf": 1.41, "net_usd": 15684, "dd": 0.049, "t": 4.41, "pos_years": "6/8", "dsr_42": 0.99, "dsr_11715": 0.70, "tier": "уровень 2"},
+  "code": "research_own1/overnight.py (VARIANTS['OD1'], filt='F0')"
+}
