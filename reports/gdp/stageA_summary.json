@@ -1,0 +1,26 @@
+{
+ "best_variant": "ORB|1.0|own|fixed",
+ "best_by_year": [
+  {
+   "exit": 2022,
+   "trades": 821,
+   "net": -23865.3,
+   "wr": 36.2
+  },
+  {
+   "exit": 2023,
+   "trades": 826,
+   "net": 16336.2,
+   "wr": 39.8
+  },
+  {
+   "exit": 2024,
+   "trades": 807,
+   "net": 12980.4,
+   "wr": 42.9
+  }
+ ],
+ "passed_project": 0,
+ "passed_owner_1000": 0,
+ "vault_opened": false
+}
