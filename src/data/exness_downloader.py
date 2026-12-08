@@ -73,6 +73,11 @@ def ticks_to_m1(zip_path: Path) -> pd.DataFrame:
                 dtype={"bid": "float64", "ask": "float64"},
             )
     df["ts"] = pd.to_datetime(df["ts"], format="%Y-%m-%d %H:%M:%S.%fZ", utc=True)
+    return ticks_frame_to_m1(df)
+
+
+def ticks_frame_to_m1(df: pd.DataFrame) -> pd.DataFrame:
+    """Тики (ts UTC, bid, ask) → минутные бары bid/ask. Одна логика для архива Exness и тиков MT5."""
     df = df.dropna().sort_values("ts", kind="stable")
     df["spread"] = df["ask"] - df["bid"]
     g = df.groupby(df["ts"].dt.floor("min"))

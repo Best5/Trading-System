@@ -29,9 +29,9 @@ def load_spec(path: Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def run_candidate(spec: dict, m1: pd.DataFrame, micro_df: pd.DataFrame, use_team: bool = True,
-                  start: str | None = None) -> dict:
-    """start — учитывать сигналы только с этой даты (раньше — разогрев индикаторов)."""
+def prepare(spec: dict, m1: pd.DataFrame, micro_df: pd.DataFrame, use_team: bool = True,
+            start: str | None = None):
+    """Общая часть бэктеста и живого ассистента: массивы цен, отфильтрованные сигналы, настройки, команда."""
     L.MAX_SL = spec["max_sl"]
     A = bt.M1Arrays(m1)
     if start is not None:
@@ -77,6 +77,13 @@ def run_candidate(spec: dict, m1: pd.DataFrame, micro_df: pd.DataFrame, use_team
                 pcs.append(bt.run(A, s_, bt.Config(**pc))["trades"])
             paper = pd.concat(pcs, ignore_index=True)
         team = Team(ctx, TeamParams(**tp), paper=paper)
+    return A, sigs, cfgs, team, ctx
+
+
+def run_candidate(spec: dict, m1: pd.DataFrame, micro_df: pd.DataFrame, use_team: bool = True,
+                  start: str | None = None) -> dict:
+    """start — учитывать сигналы только с этой даты (раньше — разогрев индикаторов)."""
+    A, sigs, cfgs, team, _ = prepare(spec, m1, micro_df, use_team, start)
     out = {}
     for key, s_ in sigs.items():
         out[key] = bt.run(A, s_, cfgs[key], gatekeeper=team)

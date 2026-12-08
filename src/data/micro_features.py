@@ -30,6 +30,11 @@ def micro(zip_path: Path) -> pd.DataFrame:
         df = pd.read_csv(io.TextIOWrapper(fh, encoding="utf-8"), usecols=[2, 3, 4],
                          names=["ts", "bid", "ask"], header=0)
     df["ts"] = pd.to_datetime(df["ts"], format="%Y-%m-%d %H:%M:%S.%fZ", utc=True)
+    return ticks_frame_to_micro(df)
+
+
+def ticks_frame_to_micro(df: pd.DataFrame) -> pd.DataFrame:
+    """Тики (ts UTC, bid, ask) → поминутная микроструктура. Одна логика для архива Exness и тиков MT5."""
     df = df.dropna().sort_values("ts", kind="stable")
     mid = (df.bid + df.ask) / 2
     d = mid.diff().fillna(0.0)
